@@ -55,3 +55,12 @@ coverage.xml
 *.swp
 *.swo
 .DS_Store
+
+# Logs
+*.log
+log/
+logs/
+
+# Environment configurations
+.env.*
+!.env.example

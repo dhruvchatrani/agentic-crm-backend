@@ -1,4 +1,4 @@
-# WeSee AI Automation Platform
+# AI Automation Platform
 
 > An enterprise-grade, multi-tenant CRM backend that automates the full sales lifecycle — from lead ingestion to AI-driven booking — using FastAPI, LangGraph, and Celery.
 
@@ -21,7 +21,7 @@
 
 ## System Overview
 
-WeSee is a production-ready AI Automation Platform designed to eliminate manual friction in B2B and B2C sales pipelines. It operates as a multi-tenant backend, meaning a single deployment serves multiple isolated company accounts simultaneously.
+This is a production-ready AI Automation Platform designed to eliminate manual friction in B2B and B2C sales pipelines. It operates as a multi-tenant backend, meaning a single deployment serves multiple isolated company accounts simultaneously.
 
 The platform has three primary intelligence layers:
 

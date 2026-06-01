@@ -92,3 +92,52 @@ class ForgotPassword(BaseModel):
 class ResetPassword(BaseModel):
     token: str
     new_password: str
+
+# --- CSV Import & Export ---
+class CsvImportResult(BaseModel):
+    total: int
+    created: int
+    skipped: int
+    errors: List[dict]
+
+class ContactExport(BaseModel):
+    id: int
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    status: str = "new"
+    lead_score: int = 0
+    lead_label: str = "Cold Lead"
+    utm_source: Optional[str] = None
+    utm_campaign: Optional[str] = None
+    is_subscribed: bool = True
+    created_at: Optional[str] = None
+    last_active: Optional[str] = None
+    owner_id: Optional[int] = None
+    activities: List[dict] = []
+
+# --- Email Templates ---
+class EmailTemplateCreate(BaseModel):
+    name: str
+    subject: str
+    body: str
+
+    @field_validator('name')
+    @classmethod
+    def clean_name(cls, v):
+        return v.strip()
+
+class EmailTemplateUpdate(BaseModel):
+    name: Optional[str] = None
+    subject: Optional[str] = None
+    body: Optional[str] = None
+
+class EmailTemplateResponse(BaseModel):
+    id: int
+    client_id: int
+    name: str
+    subject: str
+    body: str
+    created_at: str
+    updated_at: str

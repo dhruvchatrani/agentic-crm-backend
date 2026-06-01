@@ -54,6 +54,7 @@ class Contact(Base):
     id = Column(Integer, primary_key=True, index=True)
     client_id = Column(Integer, index=True)
     first_name = Column(String)
+    last_name = Column(String, nullable=True)
     email = Column(String, index=True)
     phone = Column(String, index=True)
     status = Column(String, default="new")
@@ -124,4 +125,14 @@ class ConversationSnapshot(Base):
     contact_id = Column(Integer, ForeignKey("contacts.id"), index=True)
     user_id = Column(Integer, ForeignKey("users.id"), index=True)
     state_data = Column(JSON) 
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+class EmailTemplate(Base):
+    __tablename__ = "email_templates"
+    id = Column(Integer, primary_key=True, index=True)
+    client_id = Column(Integer, index=True)
+    name = Column(String, index=True)
+    subject = Column(String)
+    body = Column(String)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))

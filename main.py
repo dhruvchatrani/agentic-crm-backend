@@ -1,6 +1,8 @@
 import logging
 import datetime
-from fastapi import FastAPI, Depends, Request, Query, HTTPException, status
+import csv
+import io
+from fastapi import FastAPI, Depends, Request, Query, HTTPException, status, UploadFile, File
 from fastapi.responses import PlainTextResponse, Response, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session, joinedload
@@ -15,7 +17,7 @@ from models import User
 from dependencies import get_current_user
 from services import update_lead_score, get_next_sales_rep, move_deal
 from sqlalchemy import func
-from routers import google_auth, meetings, ai_agent, auth, admin
+from routers import google_auth, meetings, ai_agent, auth, admin, email_templates
 from utils.logger import setup_logging, logger
 
 from fastapi.staticfiles import StaticFiles
@@ -69,6 +71,7 @@ app.include_router(meetings.router)
 app.include_router(ai_agent.router)
 app.include_router(auth.router)
 app.include_router(admin.router)
+app.include_router(email_templates.router)
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
 templates = Jinja2Templates(directory="templates")
@@ -140,6 +143,69 @@ def create_web_lead(lead: WebLead, db: Session = Depends(get_db)):
     send_initial_outreach.delay(new_contact.id)
     logger.info("New web lead created", extra={"client_id": lead.client_id, "source": final_source})
     return {"message": "New lead created"}
+
+@app.post("/api/leads/import-csv", tags=["Leads"])
+def import_csv_leads(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    if not file.filename or not file.filename.endswith(".csv"):
+        raise HTTPException(status_code=400, detail="Only .csv files are accepted.")
+
+    content = file.file.read().decode("utf-8-sig")
+    reader = csv.DictReader(io.StringIO(content))
+
+    if not reader.fieldnames:
+        raise HTTPException(status_code=400, detail="CSV file is empty or has no headers.")
+
+    result = {"total": 0, "created": 0, "skipped": 0, "errors": []}
+
+    for row_idx, row in enumerate(reader, start=2):
+        result["total"] += 1
+        try:
+            email = row.get("email", "").strip().lower() if row.get("email") else None
+            phone = normalize_phone(row.get("phone"))
+            first_name = row.get("first_name", "").strip().title() if row.get("first_name") else None
+
+            if not email and not phone:
+                result["errors"].append({"row": row_idx, "reason": "No email or phone provided."})
+                continue
+            if not first_name:
+                result["errors"].append({"row": row_idx, "reason": "No first_name provided."})
+                continue
+
+            existing = handle_duplicate_prevention(db, email, phone, current_user.client_id)
+            if existing:
+                existing.last_active = datetime.datetime.now(datetime.timezone.utc)
+                result["skipped"] += 1
+                continue
+
+            owner_id = get_next_sales_rep(db, current_user.client_id)
+            contact = Contact(
+                client_id=current_user.client_id,
+                owner_id=owner_id,
+                first_name=first_name,
+                last_name=row.get("last_name", "").strip().title() or None,
+                email=email,
+                phone=phone,
+                utm_source=row.get("utm_source") or None,
+                utm_campaign=row.get("utm_campaign") or None,
+                status=row.get("status", "new"),
+                is_subscribed=row.get("is_subscribed", "true").strip().lower() in ("true", "1", "yes"),
+            )
+            db.add(contact)
+            db.commit()
+            result["created"] += 1
+        except Exception as e:
+            db.rollback()
+            result["errors"].append({"row": row_idx, "reason": str(e)})
+
+    logger.info(
+        f"CSV import completed: {result['created']} created, {result['skipped']} skipped, "
+        f"{len(result['errors'])} errors out of {result['total']} rows."
+    )
+    return result
 
 @app.post("/api/webhooks/meta", tags=["Webhooks"])
 @limiter.limit("100/minute")
@@ -493,6 +559,73 @@ def get_contact_timeline(
 
     activities = db.query(Activity).filter(Activity.contact_id == contact_id).order_by(Activity.created_at.desc()).all()
     return activities
+
+@app.get("/api/contacts/{contact_id}/export", tags=["Leads"])
+def export_contact(
+    contact_id: int,
+    format: str = Query("json", regex="^(json|csv)$"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    contact = db.query(Contact).filter(
+        Contact.id == contact_id,
+        Contact.client_id == current_user.client_id
+    ).first()
+    if not contact:
+        raise HTTPException(status_code=404, detail="Contact not found")
+
+    activities = db.query(Activity).filter(
+        Activity.contact_id == contact_id
+    ).order_by(Activity.created_at.desc()).all()
+
+    if format == "csv":
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(["field", "value"])
+        writer.writerow(["id", contact.id])
+        writer.writerow(["first_name", contact.first_name or ""])
+        writer.writerow(["last_name", contact.last_name or ""])
+        writer.writerow(["email", contact.email or ""])
+        writer.writerow(["phone", contact.phone or ""])
+        writer.writerow(["status", contact.status])
+        writer.writerow(["lead_score", contact.lead_score])
+        writer.writerow(["lead_label", contact.lead_label])
+        writer.writerow(["utm_source", contact.utm_source or ""])
+        writer.writerow(["utm_campaign", contact.utm_campaign or ""])
+        writer.writerow(["is_subscribed", str(contact.is_subscribed)])
+        writer.writerow(["created_at", contact.created_at.isoformat() if contact.created_at else ""])
+        writer.writerow(["last_active", contact.last_active.isoformat() if contact.last_active else ""])
+        writer.writerow(["owner_id", contact.owner_id or ""])
+        writer.writerow([])
+        writer.writerow(["activity_type", "notes", "created_at"])
+        for act in activities:
+            writer.writerow([act.activity_type, act.notes or "", act.created_at.isoformat() if act.created_at else ""])
+        return Response(content=output.getvalue(), media_type="text/csv", headers={"Content-Disposition": f"attachment; filename=contact_{contact_id}.csv"})
+
+    return {
+        "id": contact.id,
+        "first_name": contact.first_name,
+        "last_name": contact.last_name,
+        "email": contact.email,
+        "phone": contact.phone,
+        "status": contact.status,
+        "lead_score": contact.lead_score,
+        "lead_label": contact.lead_label,
+        "utm_source": contact.utm_source,
+        "utm_campaign": contact.utm_campaign,
+        "is_subscribed": contact.is_subscribed,
+        "created_at": contact.created_at.isoformat() if contact.created_at else None,
+        "last_active": contact.last_active.isoformat() if contact.last_active else None,
+        "owner_id": contact.owner_id,
+        "activities": [
+            {
+                "type": a.activity_type,
+                "notes": a.notes,
+                "created_at": a.created_at.isoformat() if a.created_at else None,
+            }
+            for a in activities
+        ],
+    }
 
 # --- DAY 5: CAMPAIGN ATTRIBUTION (ROI REPORTING) ---
 @app.get("/api/reports/attribution", tags=["Leads"])
